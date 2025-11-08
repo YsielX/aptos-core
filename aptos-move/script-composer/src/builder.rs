@@ -24,6 +24,7 @@ use move_binary_format::{
         empty_script, Bytecode, FunctionHandleIndex, FunctionInstantiation,
         FunctionInstantiationIndex, Signature, SignatureToken, TableIndex,
     },
+    file_format_common,
     CompiledModule,
 };
 use move_core_types::{
@@ -414,7 +415,7 @@ impl TransactionComposer {
         }
         let mut bytes = vec![];
         script
-            .serialize(&mut bytes)
+            .serialize_for_version(Some(file_format_common::VERSION_MAX), &mut bytes)
             .map_err(|err| anyhow!("Failed to serialize script: {:?}", err))?;
 
         Ok(bcs::to_bytes(&Script {

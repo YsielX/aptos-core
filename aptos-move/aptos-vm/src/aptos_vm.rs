@@ -152,7 +152,6 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::Arc,
 };
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 static EXECUTION_CONCURRENCY_LEVEL: OnceCell<usize> = OnceCell::new();
 static NUM_EXECUTION_SHARD: OnceCell<usize> = OnceCell::new();
@@ -457,7 +456,7 @@ impl AptosVM {
             aptos_types::write_set::WriteSet,
             Vec<aptos_types::contract_event::ContractEvent>,
         ), move_core_types::vm_status::VMStatus>,
-        Vec<u32>,
+        Vec<u64>,
         Vec<move_vm_runtime::tracing::ShiftEvent>,
         ExecOutcomeKind,
     ) {

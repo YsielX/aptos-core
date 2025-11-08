@@ -31,6 +31,10 @@ mod runtime_type_checks;
 mod storage;
 
 pub use loader::{Function, LoadedFunction, LoadedFunctionOwner, Module, Script};
+pub use interpreter::{
+    MoveTracer, MoveTracerCallType, MoveTracerExtraInfo, MoveTracerFrameInfo,
+    MoveTracerInstructionContext, MoveTracerStackView, NoopTracer,
+};
 pub use storage::{
     code_storage::CodeStorage,
     dependencies_gas_charging::check_dependencies_and_charge_gas,

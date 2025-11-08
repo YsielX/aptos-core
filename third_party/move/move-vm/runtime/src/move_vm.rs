@@ -11,7 +11,7 @@ use crate::{
         loader::traits::Loader, module_storage::FunctionValueExtensionAdapter,
         ty_depth_checker::TypeDepthChecker, ty_layout_converter::LayoutConverter,
     },
-    LoadedFunction,
+    LoadedFunction, MoveTracer, NoopTracer,
 };
 use move_binary_format::{
     errors::{Location, PartialVMError, PartialVMResult, VMResult},
@@ -64,6 +64,32 @@ impl MoveVM {
         loader: &impl Loader,
         resource_resolver: &impl ResourceResolver,
     ) -> VMResult<SerializedReturnValues> {
+        let mut tracer = NoopTracer::default();
+        Self::execute_loaded_function_with_tracer(
+            function,
+            serialized_args,
+            data_cache,
+            gas_meter,
+            traversal_context,
+            extensions,
+            loader,
+            resource_resolver,
+            &mut tracer,
+        )
+    }
+
+    /// Executes a loaded function while emitting interpreter events to the provided tracer.
+    pub fn execute_loaded_function_with_tracer(
+        function: LoadedFunction,
+        serialized_args: Vec<impl Borrow<[u8]>>,
+        data_cache: &mut TransactionDataCache,
+        gas_meter: &mut impl GasMeter,
+        traversal_context: &mut TraversalContext,
+        extensions: &mut NativeContextExtensions,
+        loader: &impl Loader,
+        resource_resolver: &impl ResourceResolver,
+        tracer: &mut impl MoveTracer,
+    ) -> VMResult<SerializedReturnValues> {
         let vm_config = loader.runtime_environment().vm_config();
         let check_invariant_in_swap_loc = vm_config.check_invariant_in_swap_loc;
 
@@ -108,6 +134,7 @@ impl MoveVM {
                 gas_meter,
                 traversal_context,
                 extensions,
+                tracer,
             )?
         };
 

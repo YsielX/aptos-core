@@ -44,7 +44,7 @@ use move_vm_runtime::{
     move_vm::{MoveVM, SerializedReturnValues},
     native_extensions::NativeContextExtensions,
     AsFunctionValueExtension, InstantiatedFunctionLoader, LegacyLoaderConfig, LoadedFunction,
-    Loader, ModuleStorage, VerifiedModuleBundle,
+    Loader, ModuleStorage, MoveTracer, NoopTracer, VerifiedModuleBundle,
 };
 use move_vm_types::{
     gas::GasMeter,
@@ -136,6 +136,30 @@ where
         traversal_context: &mut TraversalContext,
         module_storage: &impl ModuleStorage,
     ) -> VMResult<SerializedReturnValues> {
+        let mut tracer = NoopTracer::default();
+        self.execute_function_bypass_visibility_with_tracer(
+            module_id,
+            function_name,
+            ty_args,
+            args,
+            gas_meter,
+            traversal_context,
+            module_storage,
+            &mut tracer,
+        )
+    }
+
+    pub fn execute_function_bypass_visibility_with_tracer(
+        &mut self,
+        module_id: &ModuleId,
+        function_name: &IdentStr,
+        ty_args: Vec<TypeTag>,
+        args: Vec<impl Borrow<[u8]>>,
+        gas_meter: &mut impl GasMeter,
+        traversal_context: &mut TraversalContext,
+        module_storage: &impl ModuleStorage,
+        tracer: &mut impl MoveTracer,
+    ) -> VMResult<SerializedReturnValues> {
         dispatch_loader!(module_storage, loader, {
             let func = loader.load_instantiated_function(
                 &LegacyLoaderConfig::unmetered(),
@@ -145,7 +169,7 @@ where
                 function_name,
                 &ty_args,
             )?;
-            MoveVM::execute_loaded_function(
+            MoveVM::execute_loaded_function_with_tracer(
                 func,
                 args,
                 &mut self.data_cache,
@@ -154,6 +178,7 @@ where
                 &mut self.extensions,
                 &loader,
                 self.resolver,
+                tracer,
             )
         })
     }
@@ -166,7 +191,27 @@ where
         traversal_context: &mut TraversalContext,
         loader: &impl Loader,
     ) -> VMResult<SerializedReturnValues> {
-        MoveVM::execute_loaded_function(
+        let mut tracer = NoopTracer::default();
+        self.execute_loaded_function_with_tracer(
+            func,
+            args,
+            gas_meter,
+            traversal_context,
+            loader,
+            &mut tracer,
+        )
+    }
+
+    pub fn execute_loaded_function_with_tracer(
+        &mut self,
+        func: LoadedFunction,
+        args: Vec<impl Borrow<[u8]>>,
+        gas_meter: &mut impl GasMeter,
+        traversal_context: &mut TraversalContext,
+        loader: &impl Loader,
+        tracer: &mut impl MoveTracer,
+    ) -> VMResult<SerializedReturnValues> {
+        MoveVM::execute_loaded_function_with_tracer(
             func,
             args,
             &mut self.data_cache,
@@ -175,6 +220,7 @@ where
             &mut self.extensions,
             loader,
             self.resolver,
+            tracer,
         )
     }
 

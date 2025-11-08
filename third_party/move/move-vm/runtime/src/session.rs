@@ -5,7 +5,7 @@
 use crate::{
     data_cache::TransactionDataCache, loader::LoadedFunction, module_traversal::TraversalContext,
     move_vm::MoveVM, native_extensions::NativeContextExtensions,
-    storage::module_storage::ModuleStorage, CodeStorage,
+    storage::module_storage::ModuleStorage, CodeStorage, MoveTracer, NoopTracer,
 };
 use move_binary_format::{errors::*, file_format::LocalIndex};
 use move_core_types::{
@@ -51,6 +51,28 @@ impl<'r> Session<'r> {
         module_storage: &impl ModuleStorage,
         resource_resolver: &impl ResourceResolver,
     ) -> VMResult<()> {
+        let mut tracer = NoopTracer::default();
+        self.execute_entry_function_with_tracer(
+            func,
+            args,
+            gas_meter,
+            traversal_context,
+            module_storage,
+            resource_resolver,
+            &mut tracer,
+        )
+    }
+
+    pub fn execute_entry_function_with_tracer(
+        &mut self,
+        func: LoadedFunction,
+        args: Vec<impl Borrow<[u8]>>,
+        gas_meter: &mut impl GasMeter,
+        traversal_context: &mut TraversalContext,
+        module_storage: &impl ModuleStorage,
+        resource_resolver: &impl ResourceResolver,
+        tracer: &mut impl MoveTracer,
+    ) -> VMResult<()> {
         if !func.is_entry() {
             let module_id = func
                 .module_id()
@@ -62,7 +84,7 @@ impl<'r> Session<'r> {
             .finish(Location::Module(module_id)));
         }
 
-        MoveVM::execute_loaded_function(
+        MoveVM::execute_loaded_function_with_tracer(
             func,
             args,
             &mut self.data_cache,
@@ -71,6 +93,7 @@ impl<'r> Session<'r> {
             &mut self.native_extensions,
             module_storage,
             resource_resolver,
+            tracer,
         )?;
         Ok(())
     }
@@ -87,8 +110,34 @@ impl<'r> Session<'r> {
         module_storage: &impl ModuleStorage,
         resource_resolver: &impl ResourceResolver,
     ) -> VMResult<SerializedReturnValues> {
+        let mut tracer = NoopTracer::default();
+        self.execute_function_bypass_visibility_with_tracer(
+            module_id,
+            function_name,
+            ty_args,
+            args,
+            gas_meter,
+            traversal_context,
+            module_storage,
+            resource_resolver,
+            &mut tracer,
+        )
+    }
+
+    pub fn execute_function_bypass_visibility_with_tracer(
+        &mut self,
+        module_id: &ModuleId,
+        function_name: &IdentStr,
+        ty_args: Vec<TypeTag>,
+        args: Vec<impl Borrow<[u8]>>,
+        gas_meter: &mut impl GasMeter,
+        traversal_context: &mut TraversalContext,
+        module_storage: &impl ModuleStorage,
+        resource_resolver: &impl ResourceResolver,
+        tracer: &mut impl MoveTracer,
+    ) -> VMResult<SerializedReturnValues> {
         let func = module_storage.load_function(module_id, function_name, &ty_args)?;
-        MoveVM::execute_loaded_function(
+        MoveVM::execute_loaded_function_with_tracer(
             func,
             args,
             &mut self.data_cache,
@@ -97,6 +146,7 @@ impl<'r> Session<'r> {
             &mut self.native_extensions,
             module_storage,
             resource_resolver,
+            tracer,
         )
     }
 
@@ -109,7 +159,29 @@ impl<'r> Session<'r> {
         module_storage: &impl ModuleStorage,
         resource_resolver: &impl ResourceResolver,
     ) -> VMResult<SerializedReturnValues> {
-        MoveVM::execute_loaded_function(
+        let mut tracer = NoopTracer::default();
+        self.execute_loaded_function_with_tracer(
+            func,
+            args,
+            gas_meter,
+            traversal_context,
+            module_storage,
+            resource_resolver,
+            &mut tracer,
+        )
+    }
+
+    pub fn execute_loaded_function_with_tracer(
+        &mut self,
+        func: LoadedFunction,
+        args: Vec<impl Borrow<[u8]>>,
+        gas_meter: &mut impl GasMeter,
+        traversal_context: &mut TraversalContext,
+        module_storage: &impl ModuleStorage,
+        resource_resolver: &impl ResourceResolver,
+        tracer: &mut impl MoveTracer,
+    ) -> VMResult<SerializedReturnValues> {
+        MoveVM::execute_loaded_function_with_tracer(
             func,
             args,
             &mut self.data_cache,
@@ -118,6 +190,7 @@ impl<'r> Session<'r> {
             &mut self.native_extensions,
             module_storage,
             resource_resolver,
+            tracer,
         )
     }
 
@@ -147,8 +220,32 @@ impl<'r> Session<'r> {
         code_storage: &impl CodeStorage,
         resource_resolver: &impl ResourceResolver,
     ) -> VMResult<()> {
+        let mut tracer = NoopTracer::default();
+        self.load_and_execute_script_with_tracer(
+            script,
+            ty_args,
+            args,
+            gas_meter,
+            traversal_context,
+            code_storage,
+            resource_resolver,
+            &mut tracer,
+        )
+    }
+
+    pub fn load_and_execute_script_with_tracer(
+        &mut self,
+        script: impl Borrow<[u8]>,
+        ty_args: Vec<TypeTag>,
+        args: Vec<impl Borrow<[u8]>>,
+        gas_meter: &mut impl GasMeter,
+        traversal_context: &mut TraversalContext,
+        code_storage: &impl CodeStorage,
+        resource_resolver: &impl ResourceResolver,
+        tracer: &mut impl MoveTracer,
+    ) -> VMResult<()> {
         let main = code_storage.load_script(script.borrow(), &ty_args)?;
-        MoveVM::execute_loaded_function(
+        MoveVM::execute_loaded_function_with_tracer(
             main,
             args,
             &mut self.data_cache,
@@ -157,6 +254,7 @@ impl<'r> Session<'r> {
             &mut self.native_extensions,
             code_storage,
             resource_resolver,
+            tracer,
         )?;
         Ok(())
     }

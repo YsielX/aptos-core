@@ -10,7 +10,7 @@ use crate::{
     frame_type_cache::{
         AllRuntimeCaches, FrameTypeCache, NoRuntimeCaches, PerInstructionCache, RuntimeCacheTraits,
     },
-    loader::LazyLoadedFunction,
+    loader::{LazyLoadedFunction, StructVariantInfo},
     module_traversal::TraversalContext,
     native_extensions::NativeContextExtensions,
     native_functions::NativeContext,
@@ -76,6 +76,130 @@ macro_rules! set_err_info {
 /// It mimics execution on a single thread, with an call stack and an operand stack.
 pub(crate) struct Interpreter;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveTracerCallType {
+    Regular,
+    NativeDynamicDispatch,
+    ClosureDynamicDispatch,
+}
+
+impl From<CallType> for MoveTracerCallType {
+    fn from(value: CallType) -> Self {
+        match value {
+            CallType::Regular => MoveTracerCallType::Regular,
+            CallType::NativeDynamicDispatch => MoveTracerCallType::NativeDynamicDispatch,
+            CallType::ClosureDynamicDispatch => MoveTracerCallType::ClosureDynamicDispatch,
+        }
+    }
+}
+
+pub struct MoveTracerFrameInfo<'a> {
+    pub function: &'a LoadedFunction,
+    pub call_type: MoveTracerCallType,
+    pub locals: &'a Locals,
+    pub param_tys: &'a [Type],
+    pub return_tys: &'a [Type],
+    pub is_native: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct MoveTracerStackView<'a> {
+    pub values: &'a [Value],
+}
+
+impl<'a> MoveTracerStackView<'a> {
+    pub fn values(&self) -> &'a [Value] {
+        self.values
+    }
+
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    pub fn last_n(&self, n: usize) -> Option<&'a [Value]> {
+        if n > self.values.len() {
+            None
+        } else {
+            Some(&self.values[(self.values.len() - n)..])
+        }
+    }
+}
+
+pub struct MoveTracerInstructionContext<'a> {
+    pub frame: MoveTracerFrameInfo<'a>,
+    pub pc: u16,
+    pub instruction: &'a Bytecode,
+    pub operand_stack: MoveTracerStackView<'a>,
+    pub extra: Option<MoveTracerExtraInfo>,
+}
+
+pub trait MoveTracer {
+    fn open_frame(&mut self, _frame: &MoveTracerFrameInfo<'_>) {}
+    fn close_frame(&mut self, _frame: &MoveTracerFrameInfo<'_>) {}
+    fn before_instruction(&mut self, _instruction: &MoveTracerInstructionContext<'_>) {}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveTracerExtraInfo {
+    Pack(usize),
+    PackGeneric(usize),
+    PackVariant(usize),
+    PackVariantGeneric(usize),
+    Unpack(usize),
+    UnpackGeneric(usize),
+    UnpackVariant(usize),
+    UnpackVariantGeneric(usize),
+}
+
+#[derive(Default)]
+pub struct NoopTracer;
+
+impl MoveTracer for NoopTracer {}
+
+enum InstructionExtraData {
+    None,
+    StructVariant(StructVariantInfo),
+}
+
+impl InstructionExtraData {
+    fn take_struct_variant(&mut self) -> Option<StructVariantInfo> {
+        match std::mem::replace(self, InstructionExtraData::None) {
+            InstructionExtraData::StructVariant(info) => Some(info),
+            InstructionExtraData::None => None,
+        }
+    }
+}
+
+fn make_frame_info(frame: &Frame) -> MoveTracerFrameInfo<'_> {
+    MoveTracerFrameInfo {
+        function: &frame.function,
+        call_type: frame.call_type().into(),
+        locals: &frame.locals,
+        param_tys: frame.function.param_tys(),
+        return_tys: frame.function.return_tys(),
+        is_native: frame.function.is_native(),
+    }
+}
+
+fn make_instruction_context<'a>(
+    frame: &'a Frame,
+    instruction: &'a Bytecode,
+    operand_stack: &'a Stack,
+    extra: Option<MoveTracerExtraInfo>,
+) -> MoveTracerInstructionContext<'a> {
+    MoveTracerInstructionContext {
+        frame: make_frame_info(frame),
+        pc: frame.pc,
+        instruction,
+        operand_stack: operand_stack.view(),
+        extra,
+    }
+}
+
 pub(crate) trait InterpreterDebugInterface {
     fn get_stack_frames(&self, count: usize) -> ExecutionState;
     fn debug_print_stack_trace(
@@ -134,6 +258,7 @@ impl Interpreter {
         gas_meter: &mut impl GasMeter,
         traversal_context: &mut TraversalContext,
         extensions: &mut NativeContextExtensions,
+        tracer: &mut impl MoveTracer,
     ) -> VMResult<Vec<Value>>
     where
         LoaderImpl: Loader,
@@ -149,6 +274,7 @@ impl Interpreter {
             gas_meter,
             traversal_context,
             extensions,
+            tracer,
         )
     }
 }
@@ -170,6 +296,7 @@ where
         gas_meter: &mut impl GasMeter,
         traversal_context: &mut TraversalContext,
         extensions: &mut NativeContextExtensions,
+        tracer: &mut impl MoveTracer,
     ) -> VMResult<Vec<Value>> {
         let interpreter = InterpreterImpl {
             operand_stack: Stack::new(),
@@ -194,6 +321,7 @@ where
                 extensions,
                 function,
                 args,
+                tracer,
             )
         } else {
             interpreter.dispatch_execute_main::<NoRuntimeTypeCheck>(
@@ -204,6 +332,7 @@ where
                 extensions,
                 function,
                 args,
+                tracer,
             )
         }
     }
@@ -263,6 +392,7 @@ where
         extensions: &mut NativeContextExtensions,
         function: Rc<LoadedFunction>,
         args: Vec<Value>,
+        tracer: &mut impl MoveTracer,
     ) -> VMResult<Vec<Value>> {
         if self.vm_config.use_call_tree_and_instruction_cache {
             self.execute_main::<RTTCheck, AllRuntimeCaches>(
@@ -273,6 +403,7 @@ where
                 extensions,
                 function,
                 args,
+                tracer,
             )
         } else {
             self.execute_main::<RTTCheck, NoRuntimeCaches>(
@@ -283,6 +414,7 @@ where
                 extensions,
                 function,
                 args,
+                tracer,
             )
         }
     }
@@ -302,6 +434,7 @@ where
         extensions: &mut NativeContextExtensions,
         function: Rc<LoadedFunction>,
         args: Vec<Value>,
+        tracer: &mut impl MoveTracer,
     ) -> VMResult<Vec<Value>> {
         let mut locals = Locals::new(function.local_tys().len());
         for (i, value) in args.into_iter().enumerate() {
@@ -335,6 +468,8 @@ where
             .enter_function(&current_frame, &current_frame.function)
             .map_err(|e| self.set_location(e))?;
 
+        tracer.open_frame(&make_frame_info(&current_frame));
+
         loop {
             let exit_code = current_frame
                 .execute_code::<RTTCheck, RTCaches>(
@@ -343,11 +478,14 @@ where
                     resource_resolver,
                     gas_meter,
                     traversal_context,
+                    tracer,
                 )
                 .map_err(|err| self.attach_state_if_invariant_violation(err, &current_frame))?;
 
             match exit_code {
                 ExitCode::Return => {
+                    tracer.close_frame(&make_frame_info(&current_frame));
+
                     let non_ref_vals = current_frame
                         .locals
                         .drop_all_values()
@@ -465,6 +603,7 @@ where
                             &function,
                             ClosureMask::empty(),
                             vec![],
+                            tracer,
                         )?;
                         continue;
                     }
@@ -477,6 +616,7 @@ where
                         frame_cache,
                         ClosureMask::empty(),
                         vec![],
+                        tracer,
                     )?;
                 },
                 ExitCode::CallGeneric(idx) => {
@@ -570,6 +710,7 @@ where
                             &function,
                             ClosureMask::empty(),
                             vec![],
+                            tracer,
                         )?;
                         continue;
                     }
@@ -582,6 +723,7 @@ where
                         frame_cache,
                         ClosureMask::empty(),
                         vec![],
+                        tracer,
                     )?;
                 },
                 ExitCode::CallClosure(_sig_idx) => {
@@ -657,6 +799,7 @@ where
                             &callee,
                             mask,
                             captured_vec,
+                            tracer,
                         )?
                     } else {
                         let frame_cache = if RTCaches::caches_enabled() {
@@ -673,6 +816,7 @@ where
                             frame_cache,
                             mask,
                             captured_vec,
+                            tracer,
                         )?
                     }
                 },
@@ -721,6 +865,7 @@ where
         frame_cache: Rc<RefCell<FrameTypeCache>>,
         mask: ClosureMask,
         captured: Vec<Value>,
+        tracer: &mut impl MoveTracer,
     ) -> VMResult<()> {
         self.reentrancy_checker
             .enter_function(
@@ -749,6 +894,7 @@ where
             .map_err(|e| self.set_location(e))?;
 
         std::mem::swap(current_frame, &mut frame);
+        tracer.open_frame(&make_frame_info(current_frame));
         self.call_stack.push(frame).map_err(|frame| {
             let err = PartialVMError::new(StatusCode::CALL_STACK_OVERFLOW);
             let err = set_err_info!(frame, err);
@@ -826,6 +972,7 @@ where
         function: &LoadedFunction,
         mask: ClosureMask,
         captured: Vec<Value>,
+        tracer: &mut impl MoveTracer,
     ) -> VMResult<()> {
         // Note: refactor if native functions push a frame on the stack
         self.call_native_impl::<RTTCheck, RTCaches>(
@@ -838,6 +985,7 @@ where
             function,
             mask,
             captured,
+            tracer,
         )
         .map_err(|e| match function.module_id() {
             Some(id) => {
@@ -868,6 +1016,7 @@ where
         function: &LoadedFunction,
         mask: ClosureMask,
         mut captured: Vec<Value>,
+        tracer: &mut impl MoveTracer,
     ) -> PartialVMResult<()> {
         let ty_builder = &self.vm_config.ty_builder;
 
@@ -1044,6 +1193,7 @@ where
                     frame_cache,
                     ClosureMask::empty(),
                     vec![],
+                    tracer,
                 )
                 .map_err(|err| err.to_partial())
             },
@@ -1642,6 +1792,10 @@ impl Stack {
         Ok(self.value[(self.value.len() - n)..].iter())
     }
 
+    fn view(&self) -> MoveTracerStackView<'_> {
+        MoveTracerStackView { values: &self.value }
+    }
+
     /// Push a type on the stack if the max stack size has not been reached. Abort execution
     /// otherwise.
     pub(crate) fn push_ty(&mut self, ty: Type) -> PartialVMResult<()> {
@@ -1739,6 +1893,64 @@ enum ExitCode {
 }
 
 impl Frame {
+    fn tracer_instruction_extra_info(
+        &self,
+        instruction: &Bytecode,
+    ) -> (Option<MoveTracerExtraInfo>, InstructionExtraData) {
+        use MoveTracerExtraInfo as Info;
+        match instruction {
+            Bytecode::Pack(sd_idx) => (
+                Some(Info::Pack(self.field_count(*sd_idx) as usize)),
+                InstructionExtraData::None,
+            ),
+            Bytecode::PackGeneric(si_idx) => (
+                Some(Info::PackGeneric(
+                    self.field_instantiation_count(*si_idx) as usize,
+                )),
+                InstructionExtraData::None,
+            ),
+            Bytecode::PackVariant(idx) => {
+                let info = self.get_struct_variant_at(*idx);
+                (
+                    Some(Info::PackVariant(info.field_count as usize)),
+                    InstructionExtraData::StructVariant(info.clone()),
+                )
+            },
+            Bytecode::PackVariantGeneric(si_idx) => {
+                let info = self.get_struct_variant_instantiation_at(*si_idx);
+                (
+                    Some(Info::PackVariantGeneric(info.field_count as usize)),
+                    InstructionExtraData::StructVariant(info.clone()),
+                )
+            },
+            Bytecode::Unpack(sd_idx) => (
+                Some(Info::Unpack(self.field_count(*sd_idx) as usize)),
+                InstructionExtraData::None,
+            ),
+            Bytecode::UnpackGeneric(si_idx) => (
+                Some(Info::UnpackGeneric(
+                    self.field_instantiation_count(*si_idx) as usize,
+                )),
+                InstructionExtraData::None,
+            ),
+            Bytecode::UnpackVariant(sd_idx) => {
+                let info = self.get_struct_variant_at(*sd_idx);
+                (
+                    Some(Info::UnpackVariant(info.field_count as usize)),
+                    InstructionExtraData::StructVariant(info.clone()),
+                )
+            },
+            Bytecode::UnpackVariantGeneric(si_idx) => {
+                let info = self.get_struct_variant_instantiation_at(*si_idx);
+                (
+                    Some(Info::UnpackVariantGeneric(info.field_count as usize)),
+                    InstructionExtraData::StructVariant(info.clone()),
+                )
+            },
+            _ => (None, InstructionExtraData::None),
+        }
+    }
+
     /// Execute a Move function until a return or a call opcode is found.
     fn execute_code<RTTCheck: RuntimeTypeCheck, RTCaches: RuntimeCacheTraits>(
         &mut self,
@@ -1747,6 +1959,7 @@ impl Frame {
         resource_resolver: &impl ResourceResolver,
         gas_meter: &mut impl GasMeter,
         traversal_context: &mut TraversalContext,
+        tracer: &mut impl MoveTracer,
     ) -> VMResult<ExitCode> {
         self.execute_code_impl::<RTTCheck, RTCaches>(
             interpreter,
@@ -1754,6 +1967,7 @@ impl Frame {
             resource_resolver,
             gas_meter,
             traversal_context,
+            tracer,
         )
         .map_err(|e| {
             let e = if cfg!(feature = "testing") || cfg!(feature = "stacktrace") {
@@ -1772,6 +1986,7 @@ impl Frame {
         resource_resolver: &impl ResourceResolver,
         gas_meter: &mut impl GasMeter,
         traversal_context: &mut TraversalContext,
+        tracer: &mut impl MoveTracer,
     ) -> PartialVMResult<ExitCode> {
         use SimpleInstruction as S;
 
@@ -1789,6 +2004,14 @@ impl Frame {
         let code = self.function.code();
         loop {
             for instruction in &code[self.pc as usize..] {
+                let (extra_info, mut instruction_extra) =
+                    self.tracer_instruction_extra_info(instruction);
+                tracer.before_instruction(&make_instruction_context(
+                    self,
+                    instruction,
+                    &interpreter.operand_stack,
+                    extra_info,
+                ));
                 trace!(
                     &self.function,
                     &self.locals,
@@ -2078,7 +2301,9 @@ impl Frame {
                             .push(Value::struct_(Struct::pack(args)))?;
                     },
                     Bytecode::PackVariant(idx) => {
-                        let info = self.get_struct_variant_at(*idx);
+                        let info = instruction_extra
+                            .take_struct_variant()
+                            .unwrap_or_else(|| self.get_struct_variant_at(*idx).clone());
                         let struct_type = self.create_struct_ty(&info.definition_struct_type);
                         interpreter.ty_depth_checker.check_depth_of_type(
                             gas_meter,
@@ -2166,7 +2391,9 @@ impl Frame {
                             ty,
                         )?;
 
-                        let info = self.get_struct_variant_instantiation_at(*si_idx);
+                        let info = instruction_extra.take_struct_variant().unwrap_or_else(|| {
+                            self.get_struct_variant_instantiation_at(*si_idx).clone()
+                        });
                         gas_meter.charge_pack_variant(
                             true,
                             interpreter
@@ -2192,7 +2419,9 @@ impl Frame {
 
                         gas_meter.charge_unpack_variant(false, struct_value.field_views())?;
 
-                        let info = self.get_struct_variant_at(*sd_idx);
+                        let info = instruction_extra
+                            .take_struct_variant()
+                            .unwrap_or_else(|| self.get_struct_variant_at(*sd_idx).clone());
                         for value in struct_value.unpack_variant(info.variant, &|v| {
                             info.definition_struct_type.variant_name_for_message(v)
                         })? {
@@ -2251,7 +2480,9 @@ impl Frame {
 
                         gas_meter.charge_unpack_variant(true, struct_.field_views())?;
 
-                        let info = self.get_struct_variant_instantiation_at(*si_idx);
+                        let info = instruction_extra.take_struct_variant().unwrap_or_else(|| {
+                            self.get_struct_variant_instantiation_at(*si_idx).clone()
+                        });
                         for value in struct_.unpack_variant(info.variant, &|v| {
                             info.definition_struct_type.variant_name_for_message(v)
                         })? {

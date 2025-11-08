@@ -62,7 +62,7 @@ pub const DEFAULT_MAX_VM_VALUE_NESTED_DEPTH: u64 = 128;
  **************************************************************************************/
 
 /// Runtime representation of a Move value.
-pub(crate) enum ValueImpl {
+pub enum ValueImpl {
     Invalid,
 
     U8(u8),
@@ -122,7 +122,7 @@ pub(crate) enum ValueImpl {
 /// Except when not owned by the VM stack, a container always lives inside an Rc<RefCell<>>,
 /// making it possible to be shared by references.
 #[derive(Debug)]
-pub(crate) enum Container {
+pub enum Container {
     Locals(Rc<RefCell<Vec<ValueImpl>>>),
     Vec(Rc<RefCell<Vec<ValueImpl>>>),
     Struct(Rc<RefCell<Vec<ValueImpl>>>),
@@ -140,7 +140,7 @@ pub(crate) enum Container {
 /// or in global storage. In the latter case, it also keeps a status flag indicating whether
 /// the container has been possibly modified.
 #[derive(Debug)]
-pub(crate) enum ContainerRef {
+pub enum ContainerRef {
     Local(Container),
     Global {
         status: Rc<RefCell<GlobalDataStatus>>,
@@ -152,16 +152,16 @@ pub(crate) enum ContainerRef {
 /// Clean - the data was only read.
 /// Dirty - the data was possibly modified.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum GlobalDataStatus {
+pub enum GlobalDataStatus {
     Clean,
     Dirty,
 }
 
 /// A Move reference pointing to an element in a container.
 #[derive(Debug)]
-pub(crate) struct IndexedRef {
-    idx: usize,
-    container_ref: ContainerRef,
+pub struct IndexedRef {
+    pub idx: usize,
+    pub container_ref: ContainerRef,
 }
 
 /// An umbrella enum for references. It is used to hide the internals of the public type
@@ -190,7 +190,7 @@ enum ReferenceImpl {
 /// A Move value -- a wrapper around `ValueImpl` which can be created only through valid
 /// means.
 #[derive(Debug)]
-pub struct Value(pub(crate) ValueImpl);
+pub struct Value(pub ValueImpl);
 
 /// An integer value in Move.
 #[derive(Debug)]
@@ -3113,16 +3113,16 @@ impl Vector {
  **************************************************************************************/
 
 /// The size in bytes for a non-string or address constant on the stack
-pub(crate) const LEGACY_CONST_SIZE: AbstractMemorySize = AbstractMemorySize::new(16);
+pub const LEGACY_CONST_SIZE: AbstractMemorySize = AbstractMemorySize::new(16);
 
 /// The size in bytes for a reference on the stack
-pub(crate) const LEGACY_REFERENCE_SIZE: AbstractMemorySize = AbstractMemorySize::new(8);
+pub const LEGACY_REFERENCE_SIZE: AbstractMemorySize = AbstractMemorySize::new(8);
 
 /// The size of a struct in bytes
-pub(crate) const LEGACY_STRUCT_SIZE: AbstractMemorySize = AbstractMemorySize::new(2);
+pub const LEGACY_STRUCT_SIZE: AbstractMemorySize = AbstractMemorySize::new(2);
 
 /// The size of a closure in bytes
-pub(crate) const LEGACY_CLOSURE_SIZE: AbstractMemorySize = AbstractMemorySize::new(6);
+pub const LEGACY_CLOSURE_SIZE: AbstractMemorySize = AbstractMemorySize::new(6);
 
 impl Container {
     #[cfg(test)]
@@ -3210,14 +3210,14 @@ impl Struct {
     }
 
     #[cfg(test)]
-    pub(crate) fn legacy_size(&self) -> AbstractMemorySize {
+    pub fn legacy_size(&self) -> AbstractMemorySize {
         Self::legacy_size_impl(&self.fields)
     }
 }
 
 impl Value {
     #[cfg(test)]
-    pub(crate) fn legacy_size(&self) -> AbstractMemorySize {
+    pub fn legacy_size(&self) -> AbstractMemorySize {
         self.0.legacy_size()
     }
 }
@@ -3234,7 +3234,7 @@ impl ReferenceImpl {
 
 impl Reference {
     #[cfg(test)]
-    pub(crate) fn legacy_size(&self) -> AbstractMemorySize {
+    pub fn legacy_size(&self) -> AbstractMemorySize {
         self.0.legacy_size()
     }
 }
@@ -3821,14 +3821,14 @@ pub mod debug {
 
 // Wrapper around value with additional information which can be used by the
 // serializer.
-pub(crate) struct SerializationReadyValue<'c, 'l, 'v, L, V> {
+pub struct SerializationReadyValue<'c, 'l, 'v, L, V> {
     // Contains the current (possibly custom) serialization context.
-    pub(crate) ctx: &'c ValueSerDeContext<'c>,
+    pub ctx: &'c ValueSerDeContext<'c>,
     // Layout for guiding serialization.
-    pub(crate) layout: &'l L,
+    pub layout: &'l L,
     // Value to serialize.
-    pub(crate) value: &'v V,
-    pub(crate) depth: u64,
+    pub value: &'v V,
+    pub depth: u64,
 }
 
 fn invariant_violation<S: serde::Serializer>(message: String) -> S::Error {
@@ -4076,11 +4076,11 @@ impl serde::Serialize for SerializationReadyValue<'_, '_, '_, MoveStructLayout, 
 
 // Seed used by deserializer to ensure there is information about the value
 // being deserialized.
-pub(crate) struct DeserializationSeed<'c, L> {
+pub struct DeserializationSeed<'c, L> {
     // Holds extensions external to the deserializer.
-    pub(crate) ctx: &'c ValueSerDeContext<'c>,
+    pub ctx: &'c ValueSerDeContext<'c>,
     // Layout to guide deserialization.
-    pub(crate) layout: L,
+    pub layout: L,
 }
 
 impl<'d> serde::de::DeserializeSeed<'d> for DeserializationSeed<'_, &MoveTypeLayout> {

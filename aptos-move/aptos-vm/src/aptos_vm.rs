@@ -138,7 +138,7 @@ use move_vm_runtime::{
     logging::expect_no_verification_errors,
     module_traversal::{TraversalContext, TraversalStorage},
     InstantiatedFunctionLoader, LegacyLoaderConfig, ModuleStorage, RuntimeEnvironment,
-    ScriptLoader, WithRuntimeEnvironment,
+    ScriptLoader, WithRuntimeEnvironment, MoveTracer, NoopTracer,
 };
 use move_vm_runtime::tracing::{begin_pc_capture, begin_shift_capture, end_pc_capture_take, end_shift_capture_take};
 use move_vm_types::gas::{DependencyKind, GasMeter, UnmeteredGasMeter};
@@ -149,6 +149,7 @@ use std::{
     cmp::{max, min},
     collections::{BTreeMap, BTreeSet},
     marker::Sync,
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::Arc,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -433,6 +434,33 @@ impl AptosVM {
         Vec<move_vm_runtime::tracing::ShiftEvent>,
         ExecOutcomeKind,
     ) {
+        let mut tracer = NoopTracer::default();
+        self.execute_user_payload_no_checking_with_tracer(
+            resolver,
+            code_storage,
+            payload,
+            sender,
+            &mut tracer,
+        )
+    }
+
+    /// Execute a transaction with a custom tracer.
+    pub fn execute_user_payload_no_checking_with_tracer(
+        &self,
+        resolver: &impl AptosMoveResolver,
+        code_storage: &impl move_vm_runtime::CodeStorage,
+        payload: &aptos_types::transaction::TransactionPayload,
+        sender: Option<move_core_types::account_address::AccountAddress>,
+        tracer: &mut impl MoveTracer,
+    ) -> (
+        Result<(
+            aptos_types::write_set::WriteSet,
+            Vec<aptos_types::contract_event::ContractEvent>,
+        ), move_core_types::vm_status::VMStatus>,
+        Vec<u32>,
+        Vec<move_vm_runtime::tracing::ShiftEvent>,
+        ExecOutcomeKind,
+    ) {
         // Guard against Rust-level panics in the VM dispatch path
         begin_pc_capture();
         begin_shift_capture();
@@ -512,7 +540,7 @@ impl AptosVM {
                 let args: Vec<&[u8]> = arg_bytes.iter().map(|v| v.as_slice()).collect();
 
                 session
-                    .execute_function_bypass_visibility(
+                    .execute_function_bypass_visibility_with_tracer(
                         &module_id,
                         func_name,
                         ty_args,
@@ -520,6 +548,7 @@ impl AptosVM {
                         &mut gas,
                         &mut traversal,
                         code_storage,
+                        tracer,
                     )
                     .map_err(|e| e.clone().into_vm_status())?;
             },
@@ -554,8 +583,15 @@ impl AptosVM {
                     )?;
 
                     session
-                        .execute_loaded_function(function, args, &mut gas, &mut traversal, &loader)
-                        .map_err(|e| e.clone().into_vm_status())?;
+                        .execute_loaded_function_with_tracer(
+                            function,
+                            args,
+                            &mut gas,
+                            &mut traversal,
+                            &loader,
+                            tracer,
+                        )
+                        .map_err(|e| e.into_vm_status())?;
                 });
             },
             _ => {
